@@ -3,3 +3,4 @@ langchain-groq
 tavily-python
 validators
 python-dotenv
+pytest

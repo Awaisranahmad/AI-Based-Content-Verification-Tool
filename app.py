@@ -1,6 +1,12 @@
 import streamlit as st
 import os
+import re
 from datetime import datetime
+from dotenv import load_dotenv
+from history_manager import init_db, save_history, get_all_history, delete_history
+
+# --- Environment ---
+load_dotenv()
 
 # --- Imports ---
 try:
@@ -12,13 +18,13 @@ except ModuleNotFoundError as e:
 
 # ====================== PAGE CONFIG ======================
 st.set_page_config(
-    page_title="🛡️ TruthGuard AI — Expert Fact Checker",
+    page_title="TruthGuard AI — Expert Fact Checker",
     page_icon="🛡️",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
-# ====================== MODERN + PREMIUM CSS ======================
+# ====================== MODERN + PREMIUM CSS (with SMALL BUTTONS) ======================
 st.markdown("""
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap');
@@ -43,22 +49,30 @@ st.markdown("""
         margin-bottom: 24px;
     }
 
-    /* Primary Button Styling */
+    /* SMALL BUTTONS - changed here */
     .stButton>button {
-        height: 60px;
-        font-size: 1.1rem !important;
-        font-weight: 600;
-        border-radius: 16px;
+        height: 36px !important;
+        font-size: 0.85rem !important;
+        font-weight: 500 !important;
+        border-radius: 12px !important;
         background: linear-gradient(135deg, #3b82f6, #8b5cf6) !important;
         color: white !important;
         border: none !important;
-        transition: all 0.3s ease;
-        text-transform: uppercase;
-        letter-spacing: 1px;
+        transition: all 0.2s ease;
+        padding: 0 16px !important;
+        letter-spacing: normal !important;
+        text-transform: none !important;
     }
     .stButton>button:hover {
-        transform: translateY(-4px);
-        box-shadow: 0 15px 30px rgba(59, 130, 246, 0.4) !important;
+        transform: translateY(-2px);
+        box-shadow: 0 8px 20px rgba(59, 130, 246, 0.3) !important;
+    }
+    
+    /* Sidebar buttons even smaller */
+    [data-testid="stSidebar"] .stButton>button {
+        height: 32px !important;
+        font-size: 0.8rem !important;
+        padding: 0 12px !important;
     }
 
     /* Tabs Styling */
@@ -116,12 +130,84 @@ st.markdown("""
         float: left;
         clear: both;
     }
+    
+    /* History item spacing */
+    .history-item {
+        margin-bottom: 8px;
+        padding: 6px;
+        border-radius: 12px;
+        background: rgba(255,255,255,0.02);
+    }
 </style>
 """, unsafe_allow_html=True)
 
 # ====================== API KEYS ======================
-groq_api = st.secrets.get("GROQ_API_KEY") or os.getenv("GROQ_API_KEY")
-tavily_api = st.secrets.get("TAVILY_API_KEY") or os.getenv("TAVILY_API_KEY")
+groq_api = os.getenv("GROQ_API_KEY") or st.secrets.get("GROQ_API_KEY")
+tavily_api = os.getenv("TAVILY_API_KEY") or st.secrets.get("TAVILY_API_KEY")
+
+# Ensure database exists before rendering history
+init_db()
+
+# ---------------------- Helpers ----------------------
+
+def extract_verdict_summary(report_text: str) -> str:
+    match = re.search(r"### 🎯 Verdict Summary\s*(.*?)\n###", report_text, re.S)
+    if not match:
+        match = re.search(r"### 🎯 Verdict Summary\s*(.*)", report_text, re.S)
+    return match.group(1).strip() if match else ""
+
+
+def extract_veracity_score(report_text: str) -> int:
+    match = re.search(r"Veracity Score:\s*\[?(\d{1,3})%?\]?", report_text)
+    return int(match.group(1)) if match else 0
+
+
+def perform_verification(claim_text: str):
+    with st.spinner("🔄 Initiating Global Web Search & Llama 3.3 Analysis..."):
+        search_res = tavily.search(
+            query=claim_text[:400],
+            search_depth=search_depth,
+            max_results=max_results
+        )
+        st.session_state.search_results = search_res
+
+        context = "\n\n".join([
+            f"Source: {r['url']}\nContent Snippet: {r['content'][:800]}"
+            for r in search_res.get('results', [])
+        ])
+
+        prompt = f"""
+You are TruthGuard, an elite, unbiased fact-checker. 
+
+User Claim: 
+"{claim_text}"
+
+Live Search Evidence:
+{context}
+
+Based strictly on the evidence, provide a highly professional analysis using this exact markdown structure:
+
+### 🎯 Verdict Summary
+- **Veracity Score:** [0-100]%
+- **Final Verdict:** [TRUE | MOSTLY TRUE | MISLEADING | FALSE | UNVERIFIED]
+
+### 📊 Step-by-Step Analysis
+[Provide 4-5 bullet points explaining why the claim is true or false, citing specific evidence.]
+
+### 🚨 Bias & Logical Fallacy Check
+[Identify any emotional manipulation, clickbait tactics, or bias in the original claim.]
+
+### 💡 Final Recommendation
+[What should the user do? E.g., "Do not click links," "Safe to share," etc.]
+"""
+        response = llm.invoke(prompt)
+        st.session_state.fact_result = response.content
+        st.session_state.current_claim = claim_text
+        verdict_summary = extract_verdict_summary(response.content)
+        veracity_score = extract_veracity_score(response.content)
+        save_history(claim_text, verdict_summary, veracity_score, response.content)
+        st.success("✅ Claim verified and saved to history.")
+
 
 # ====================== SIDEBAR ======================
 with st.sidebar:
@@ -142,6 +228,48 @@ with st.sidebar:
     temperature = st.slider("Strictness (Lower is better)", 0.0, 1.0, 0.1, 0.05, help="Lower temperature ensures more factual and less creative responses.")
     search_depth = st.radio("Search Depth", ["basic", "advanced"], index=1, horizontal=True)
     max_results = st.slider("Sources to Analyze", 5, 20, 12)
+
+    st.markdown("---")
+    # New Chat button - small (use_container_width=False)
+    if st.button("✨ New Chat", type="secondary", use_container_width=False):
+        st.session_state.current_claim = ""
+        st.session_state.fact_result = None
+        st.session_state.search_results = None
+        st.session_state.chat_history = []
+        st.rerun()
+    
+    st.markdown("---")
+    st.markdown("### 📜 History")
+    history_items = get_all_history()
+    if history_items:
+        for item_id, timestamp, claim, verdict_summary, score, report_text in history_items:
+            formatted_time = timestamp
+            try:
+                formatted_time = datetime.fromisoformat(timestamp).strftime('%Y-%m-%d %H:%M')
+            except Exception:
+                pass
+            st.markdown(f"**{formatted_time}**")
+            st.write(f"{claim[:80]}{'...' if len(claim) > 80 else ''}")
+            st.caption(f"{verdict_summary.splitlines()[0] if verdict_summary else 'No verdict summary'}")
+            
+            col1, col2 = st.columns(2)
+            with col1:
+                # Load button - small
+                if st.button("📂 Load", key=f"load_{item_id}", use_container_width=False):
+                    st.session_state.current_claim = claim
+                    st.session_state.fact_result = report_text
+                    st.session_state.search_results = None
+                    st.session_state.chat_history = []
+                    st.rerun()
+            with col2:
+                # Delete button - small
+                if st.button("🗑️", key=f"delete_{item_id}", use_container_width=False):
+                    delete_history(item_id)
+                    st.rerun()
+            
+            st.markdown("---")
+    else:
+        st.info("No saved history available yet.")
     
     st.markdown("<br><br><br><br>", unsafe_allow_html=True)
     st.caption("Powered by **Groq LPU** & **Tavily Search**")
@@ -181,59 +309,19 @@ st.markdown("<br>", unsafe_allow_html=True)
 
 input_content = st.text_area(
     "Analyze any claim, news excerpt, or social media post:",
+    value=st.session_state.current_claim,
     height=180,
     placeholder="e.g., WhatsApp is giving 500GB of free data on its 50th anniversary. Click here to claim..."
 )
 
-if st.button("🚀 Execute Verification Protocol", type="primary", use_container_width=True):
+# Main verify button - also small (use_container_width=False)
+if st.button("🚀 Execute Verification Protocol", type="primary", use_container_width=False):
     if not input_content.strip():
         st.warning("Please provide a claim to verify.")
     elif not groq_api or not tavily_api:
         st.error("API keys are missing. Please configure them in the sidebar.")
     else:
-        with st.spinner("🔄 Initiating Global Web Search & Llama 3.3 Analysis..."):
-            try:
-                search_res = tavily.search(
-                    query=input_content[:400], # slightly larger query context
-                    search_depth=search_depth,
-                    max_results=max_results
-                )
-                st.session_state.search_results = search_res
-
-                context = "\n\n".join([f"Source: {r['url']}\nContent Snippet: {r['content'][:800]}" 
-                                     for r in search_res.get('results', [])])
-
-                prompt = f"""
-You are TruthGuard, an elite, unbiased fact-checker. 
-
-User Claim: 
-"{input_content}"
-
-Live Search Evidence:
-{context}
-
-Based strictly on the evidence, provide a highly professional analysis using this exact markdown structure:
-
-### 🎯 Verdict Summary
-- **Veracity Score:** [0-100]%
-- **Final Verdict:** [TRUE | MOSTLY TRUE | MISLEADING | FALSE | UNVERIFIED]
-
-### 📊 Step-by-Step Analysis
-[Provide 4-5 bullet points explaining why the claim is true or false, citing specific evidence.]
-
-### 🚨 Bias & Logical Fallacy Check
-[Identify any emotional manipulation, clickbait tactics, or bias in the original claim.]
-
-### 💡 Final Recommendation
-[What should the user do? E.g., "Do not click links," "Safe to share," etc.]
-"""
-                response = llm.invoke(prompt)
-                st.session_state.fact_result = response.content
-                st.session_state.current_claim = input_content
-                st.session_state.chat_history = []   
-
-            except Exception as e:
-                st.error(f"System Error: {e}")
+        perform_verification(input_content)
 
 # ====================== RESULTS DISPLAY ======================
 if st.session_state.fact_result:
@@ -290,14 +378,14 @@ Provide a direct, accurate, and concise answer based on the context.
             st.rerun() 
         st.markdown('</div>', unsafe_allow_html=True)
 
-    # Download Button
+    # Download Button - small
     st.markdown("<br>", unsafe_allow_html=True)
     st.download_button(
         "⬇️ Download Official TruthGuard Report",
         st.session_state.fact_result,
         file_name=f"TruthGuard_Report_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
         type="primary",
-        use_container_width=True
+        use_container_width=False
     )
 
 else:
