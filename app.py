@@ -1,4 +1,5 @@
 import streamlit as st
+import html
 import os
 import re
 from datetime import datetime
@@ -142,13 +143,49 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ====================== API KEYS ======================
-groq_api = os.getenv("GROQ_API_KEY") or st.secrets.get("GROQ_API_KEY")
-tavily_api = os.getenv("TAVILY_API_KEY") or st.secrets.get("TAVILY_API_KEY")
+def _get_secret(name: str):
+    """Read a key from the environment or Streamlit secrets.
+
+    Accessing st.secrets raises if no secrets.toml file exists, so guard
+    it — a fresh clone with keys in .env (or typed in the sidebar) must
+    not crash at startup.
+    """
+    value = os.getenv(name)
+    if value:
+        return value
+    try:
+        return st.secrets.get(name)
+    except Exception:
+        return None
+
+
+groq_api = _get_secret("GROQ_API_KEY")
+tavily_api = _get_secret("TAVILY_API_KEY")
 
 # Ensure database exists before rendering history
 init_db()
 
 # ---------------------- Helpers ----------------------
+# Groq retired both Llama models this app offered (llama-3.3-70b-versatile
+# and llama3-70b-8192) for free/developer-tier accounts on 2026-08-16.
+# Groq's recommended replacements are openai/gpt-oss-120b (default) and
+# openai/gpt-oss-20b. If the selected model is ever retired again, the app
+# retries once with the other one instead of failing the verification.
+MODEL_OPTIONS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+FALLBACK_MODEL = {
+    "openai/gpt-oss-120b": "openai/gpt-oss-20b",
+    "openai/gpt-oss-20b": "openai/gpt-oss-120b",
+}
+
+
+def safe_html(text: str) -> str:
+    """Escape text before rendering it inside unsafe_allow_html markdown.
+
+    Chat messages and AI replies are user/AI-controlled; without escaping,
+    an `<img onerror=...>` in a message would render as live HTML (stored XSS).
+    """
+    return html.escape(str(text)).replace("\n", "<br>")
+
 
 def extract_verdict_summary(report_text: str) -> str:
     match = re.search(r"### 🎯 Verdict Summary\s*(.*?)\n###", report_text, re.S)
@@ -159,11 +196,34 @@ def extract_verdict_summary(report_text: str) -> str:
 
 def extract_veracity_score(report_text: str) -> int:
     match = re.search(r"Veracity Score:\s*\[?(\d{1,3})%?\]?", report_text)
-    return int(match.group(1)) if match else 0
+    if not match:
+        return 0
+    return max(0, min(100, int(match.group(1))))
+
+
+def _invoke_llm(prompt: str):
+    """Invoke the selected model, falling back once if it was retired."""
+    try:
+        return llm.invoke(prompt)
+    except Exception as exc:
+        message = str(exc).lower()
+        if "model_not_found" not in message and "does not exist" not in message:
+            raise
+        fallback = FALLBACK_MODEL.get(model_name)
+        if not fallback:
+            raise
+        st.warning(f"Model {model_name} is no longer available — retrying with {fallback}.")
+        fallback_llm = ChatGroq(
+            groq_api_key=groq_api,
+            model_name=fallback,
+            temperature=temperature,
+            max_tokens=3000,
+        )
+        return fallback_llm.invoke(prompt)
 
 
 def perform_verification(claim_text: str):
-    with st.spinner("🔄 Initiating Global Web Search & Llama 3.3 Analysis..."):
+    with st.spinner(f"🔄 Initiating Global Web Search & {model_name} Analysis..."):
         search_res = tavily.search(
             query=claim_text[:400],
             search_depth=search_depth,
@@ -200,7 +260,7 @@ Based strictly on the evidence, provide a highly professional analysis using thi
 ### 💡 Final Recommendation
 [What should the user do? E.g., "Do not click links," "Safe to share," etc.]
 """
-        response = llm.invoke(prompt)
+        response = _invoke_llm(prompt)
         st.session_state.fact_result = response.content
         st.session_state.current_claim = claim_text
         verdict_summary = extract_verdict_summary(response.content)
@@ -224,7 +284,7 @@ with st.sidebar:
 
     st.markdown("---")
     st.markdown("### ⚙️ Engine Settings")
-    model_name = st.selectbox("LLM Core", ["llama-3.3-70b-versatile", "llama3-70b-8192"], index=0)
+    model_name = st.selectbox("LLM Core", MODEL_OPTIONS, index=0)
     temperature = st.slider("Strictness (Lower is better)", 0.0, 1.0, 0.1, 0.05, help="Lower temperature ensures more factual and less creative responses.")
     search_depth = st.radio("Search Depth", ["basic", "advanced"], index=1, horizontal=True)
     max_results = st.slider("Sources to Analyze", 5, 20, 12)
@@ -304,7 +364,6 @@ with col1:
 with col2:
     st.title("TruthGuard AI")
     st.markdown("<p style='font-size: 1.2rem; color: #94a3b8;'>Enterprise-Grade Fake News Detector & Fact Checker</p>", unsafe_allow_html=True)
-
 st.markdown("<br>", unsafe_allow_html=True)
 
 input_content = st.text_area(
@@ -355,9 +414,9 @@ if st.session_state.fact_result:
 
         for msg in st.session_state.chat_history:
             if msg["role"] == "user":
-                st.markdown(f'<div class="chat-user">{msg["content"]}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="chat-user">{safe_html(msg["content"])}</div>', unsafe_allow_html=True)
             else:
-                st.markdown(f'<div class="chat-assistant">{msg["content"]}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="chat-assistant">{safe_html(msg["content"])}</div>', unsafe_allow_html=True)
         
         st.markdown("<div style='clear: both;'></div>", unsafe_allow_html=True)
 
@@ -372,7 +431,7 @@ User Question: {user_q}
 
 Provide a direct, accurate, and concise answer based on the context.
 """
-                answer = llm.invoke(chat_prompt).content
+                answer = _invoke_llm(chat_prompt).content
                 st.session_state.chat_history.append({"role": "assistant", "content": answer})
             
             st.rerun() 
