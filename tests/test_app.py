@@ -201,3 +201,12 @@ def test_model_options_have_no_retired_llama_models():
 def test_fallback_model_is_the_other_gpt_oss_model():
     assert app.FALLBACK_MODEL["openai/gpt-oss-120b"] == "openai/gpt-oss-20b"
     assert app.FALLBACK_MODEL["openai/gpt-oss-20b"] == "openai/gpt-oss-120b"
+
+
+def test_extract_veracity_score_parses_bold_markers_around_number():
+    assert app.extract_veracity_score("Veracity Score: **82%**") == 82
+    assert app.extract_veracity_score("**Veracity Score: 82%**") == 82
+
+
+def test_extract_veracity_score_is_case_insensitive():
+    assert app.extract_veracity_score("veracity score: [7]%") == 7
