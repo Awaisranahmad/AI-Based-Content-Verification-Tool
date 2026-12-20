@@ -195,7 +195,14 @@ def extract_verdict_summary(report_text: str) -> str:
 
 
 def extract_veracity_score(report_text: str) -> int:
-    match = re.search(r"Veracity Score:\s*\[?(\d{1,3})%?\]?", report_text)
+# The report format this app asks for is "**Veracity Score:** [82]%" —
+    # the bold markers sit between the colon and the number, so allow them
+    # (and a bold number) or the score silently parses as 0.
+    match = re.search(
+        r"Veracity Score:\*{0,2}\s*\[?\*{0,2}(\d{1,3})\s*%?\s*\]?",
+        report_text,
+        re.I,
+    )
     if not match:
         return 0
     return max(0, min(100, int(match.group(1))))
