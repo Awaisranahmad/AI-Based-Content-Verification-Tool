@@ -94,6 +94,8 @@ python -m pytest
 
 ## 📋 Changelog
 
+* **2026-12-20** — Fixed veracity score parsing: the report format the app asks for is `**Veracity Score:** [82]%`, but the score regex did not allow the bold markers between the colon and the number, so every verification was saved to history with a score of 0 (the existing bracketed-percent test covered exactly this format and would have failed — the suite had not been run when it was added). The regex now allows bold markers around the number and matches case-insensitively, and two tests cover the bold-number and lowercase variants (14 tests total).
+
 * **2026-11-29** — Fixed retired Groq models: the app offered only `llama-3.3-70b-versatile` and `llama3-70b-8192`, both retired by Groq for free/developer-tier accounts on 2026-08-16, so every verification failed with a 404. The model choices are now Groq's recommended replacements `openai/gpt-oss-120b` (default) and `openai/gpt-oss-20b`, with a one-time automatic fallback to the other model if the selected one is retired. Also: chat messages are now HTML-escaped (stored-XSS fix), veracity scores are clamped to 0–100, missing `secrets.toml` no longer crashes startup, `.streamlit/secrets.toml` is gitignored with an example file, and `tests/test_app.py` covers the new behaviour. README clone URL corrected to the real repository.
 
 ---
